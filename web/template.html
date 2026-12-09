@@ -1,0 +1,572 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>大模型 API 推理性能 · TPS × TTFT</title>
+<style>
+.viz-root {
+  color-scheme: light;
+  --page: #f9f9f9;
+  --surface-1: #ffffff;
+  --text-primary: #191919;
+  --text-secondary: #666666;
+  --grid: #e7e7e7;
+  --axis: #c2c2c2;
+  --border: rgba(11,11,11,0.10);
+  --wash: rgba(11,11,11,0.05);
+  --series-8bit: #257de0;
+  --series-4bit: #f47230;
+  --series-16bit: #00b894;
+  --series-unknown: #8a8a8a;
+  --accent: #257de0;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .viz-root {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface-1: #191919; --text-primary: #efefef; --text-secondary: #9c9c9c;
+    --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10); --wash: rgba(255,255,255,0.06);
+    --series-8bit: #338ced; --series-4bit: #e76624; --series-16bit: #00a888; --series-unknown: #8a8a8a; --accent: #338ced;
+  }
+}
+:root[data-theme="dark"] .viz-root {
+  color-scheme: dark;
+  --page: #0b0b0b; --surface-1: #191919; --text-primary: #efefef; --text-secondary: #9c9c9c;
+  --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10); --wash: rgba(255,255,255,0.06);
+  --series-8bit: #338ced; --series-4bit: #e76624; --series-16bit: #00a888; --series-unknown: #8a8a8a; --accent: #338ced;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+.viz-root {
+  min-height: 100vh; background: var(--page); color: var(--text-primary);
+  font: 14px/1.5 system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  padding: 24px 28px 48px;
+}
+header { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; margin-bottom: 4px; }
+h1 { font-size: 20px; margin: 0; font-weight: 650; }
+.sub { color: var(--text-secondary); margin: 0 0 16px; }
+.theme-btn { margin-left: auto; }
+button, select {
+  font: inherit; color: var(--text-primary); background: var(--surface-1);
+  border: 1px solid var(--border); border-radius: 8px; padding: 5px 10px; cursor: pointer;
+}
+button:hover, select:hover { background: var(--wash); }
+button:focus-visible, select:focus-visible, .pt:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.panel { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+.config { display: grid; grid-template-columns: 1fr; gap: 10px; margin-bottom: 12px; }
+.row { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; }
+.ctl { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ctl > .lbl { color: var(--text-secondary); font-size: 12px; min-width: 64px; }
+.seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.seg button { border: 0; border-radius: 0; border-right: 1px solid var(--border); }
+.seg button:last-child { border-right: 0; }
+.seg button[aria-pressed="true"], .chip[aria-pressed="true"] { background: var(--text-primary); color: var(--surface-1); }
+.toggle { margin-left: 6px; border-radius: 999px; padding: 3px 12px; font-size: 13px; }
+.toggle[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+.toggle[aria-pressed="true"]::before { content: "✓ "; }
+.chip { border-radius: 999px; padding: 3px 10px; font-size: 13px; }
+.chip[aria-pressed="false"] { color: var(--text-secondary); }
+.check { display: inline-flex; gap: 6px; align-items: center; color: var(--text-secondary); font-size: 13px; cursor: pointer; }
+
+.setting { color: var(--text-secondary); font-size: 13px; margin-bottom: 14px; }
+.setting b { color: var(--text-primary); font-weight: 600; }
+.setting dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 0; }
+.setting dt { color: var(--text-secondary); }
+.setting dd { margin: 0; color: var(--text-primary); }
+
+.legend { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; margin: 0 0 10px; color: var(--text-secondary); font-size: 13px; }
+.legend .item { display: inline-flex; gap: 6px; align-items: center; }
+.legend svg { overflow: visible; }
+
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 12px; }
+.chart h2 { font-size: 15px; margin: 0; font-weight: 650; }
+.chart .fmt { color: var(--text-secondary); font-size: 12px; margin: 2px 0 6px; }
+.chart .empty { color: var(--text-secondary); font-size: 13px; padding: 40px 8px; text-align: center; }
+.chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+.chart .count { color: var(--text-secondary); font-size: 12px; }
+svg text { fill: var(--text-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
+svg .gl { stroke: var(--grid); stroke-width: 1; }
+svg .ax { stroke: var(--axis); stroke-width: 1; }
+svg .frontier { fill: none; stroke: var(--text-secondary); stroke-width: 1.5; stroke-dasharray: 4 3; opacity: .7; }
+svg .dlabel { fill: var(--text-primary); font-size: 11px; paint-order: stroke; stroke: var(--surface-1); stroke-width: 3px; stroke-linejoin: round; }
+svg .hint { font-size: 11px; }
+.pt { cursor: pointer; outline: none; }
+.pt .hit { fill: transparent; }
+.pt .mark, .lg .mark { stroke: var(--surface-1); stroke-width: 2; }
+.pt.unknown .mark, .lg.unknown .mark { fill: var(--surface-1) !important; stroke: var(--series-unknown); stroke-width: 2; }
+.pt.dim .mark { opacity: .35; }
+svg .cloudring { fill: none; stroke: var(--text-primary); stroke-width: 2; }
+svg .dlabel.cloud { font-weight: 650; }
+.pt:hover .mark, .pt:focus .mark, .pt.active .mark { stroke: var(--text-primary); stroke-width: 2; }
+
+#tip {
+  position: fixed; z-index: 10; pointer-events: none; max-width: 340px;
+  background: var(--surface-1); color: var(--text-primary); border: 1px solid var(--border);
+  border-radius: 10px; padding: 10px 12px; box-shadow: 0 6px 24px rgba(0,0,0,.18); font-size: 12px; display: none;
+}
+#tip .vals { display: flex; gap: 14px; margin-bottom: 6px; }
+#tip .v { font-size: 16px; font-weight: 650; font-variant-numeric: tabular-nums; }
+#tip .k { color: var(--text-secondary); font-size: 11px; }
+#tip .name { font-weight: 600; display: flex; align-items: center; gap: 6px; }
+#tip .key { width: 14px; height: 0; border-top: 2px solid; display: inline-block; }
+#tip .meta { color: var(--text-secondary); margin-top: 4px; }
+
+.tablewrap { margin-top: 14px; overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+th { color: var(--text-secondary); font-weight: 600; cursor: pointer; user-select: none; position: sticky; top: 0; background: var(--surface-1); }
+td.num { text-align: right; font-variant-numeric: tabular-nums; }
+td a { color: var(--accent); }
+.foot { color: var(--text-secondary); font-size: 12px; margin-top: 18px; }
+</style>
+</head>
+<body>
+<div class="viz-root">
+  <header>
+    <h1>大模型 API 推理性能：TPS × TTFT</h1>
+    <button class="theme-btn" id="themeBtn" type="button">切换深色 / 浅色</button>
+  </header>
+  <p class="sub">每个点是某信源中的一个厂商端点。横轴 TPS（越右越快），纵轴 TTFT（越低越快），右下角最好。各信源测试设定不同，<b>不做跨信源比较</b>。</p>
+
+  <section class="panel config" aria-label="筛选">
+    <div class="row">
+      <div class="ctl"><span class="lbl">信源</span><div class="seg" id="srcSeg" role="group" aria-label="信源"></div></div>
+      <div class="ctl"><span class="lbl">上下文长度</span><div class="seg" id="scnSeg" role="group" aria-label="上下文长度"></div></div>
+    </div>
+    <div class="row">
+      <div class="ctl"><span class="lbl">模型</span><div id="modelChips" class="ctl" role="group" aria-label="模型"></div></div>
+      <div class="ctl"><span class="lbl">部署格式</span><div id="fmtChips" class="ctl" role="group" aria-label="部署格式"></div></div>
+    </div>
+    <div class="row">
+      <div class="ctl"><span class="lbl">厂商类别</span><div id="catChips" class="ctl" role="group" aria-label="厂商类别"></div>
+        <button type="button" id="hlToggle" class="toggle" aria-pressed="true" title="开：所有厂商都显示，选中类别加外圈突出；关：只显示选中类别">突出显示</button>
+      </div>
+    </div>
+    <div class="row">
+      <div class="ctl"><span class="lbl">版本 / 变体</span><div id="entryChips" class="ctl" role="group" aria-label="版本或变体"></div></div>
+    </div>
+    <div class="row">
+      <div class="ctl"><span class="lbl">横轴 TPS</span><select id="tpsStat" aria-label="TPS 统计量"></select></div>
+      <div class="ctl"><span class="lbl">纵轴 TTFT</span><select id="ttftStat" aria-label="TTFT 统计量"></select></div>
+      <label class="check"><input type="checkbox" id="logY"> TTFT 对数轴</label>
+      <label class="check"><input type="checkbox" id="shared"> 各模型共用坐标轴</label>
+      <label class="check"><input type="checkbox" id="labels" checked> 标注前沿厂商</label>
+    </div>
+  </section>
+
+  <section class="panel setting" id="setting" aria-live="polite"></section>
+
+  <div class="legend" id="legend"></div>
+  <div class="grid" id="charts"></div>
+
+  <section class="panel tablewrap">
+    <div class="row" style="justify-content: space-between; margin-bottom: 6px;">
+      <b>数据表（与上方筛选一致）</b><span class="count" id="tableCount"></span>
+    </div>
+    <table id="tbl"><thead></thead><tbody></tbody></table>
+  </section>
+
+  <p class="foot">数据：AI Ping（aiping.cn）、OpenRouter、Artificial Analysis。由 scripts/build_web.py 从 data/raw/ 生成。官方权重格式依据 ModelScope 官方仓库 config.json。虚线为帕累托前沿（没有其他点同时 TPS 更高且 TTFT 更低）。</p>
+  <div id="tip" role="tooltip"></div>
+</div>
+
+<script>
+const DATA = /*__DATA__*/null;
+
+const FAMILIES = [
+  { key: "8bit", label: "FP8", color: "var(--series-8bit)" },
+  { key: "4bit", label: "4 bit", color: "var(--series-4bit)" },
+  { key: "16bit", label: "BF16", color: "var(--series-16bit)" },
+  { key: "unknown", label: "未标注 / 未公开", color: "var(--series-unknown)" },
+];
+const SUBTYPES = [
+  { key: "FP8", family: "8bit", shape: "circle" },
+  { key: "FP4（未细分）", family: "4bit", shape: "circle" },
+  { key: "NVFP4", family: "4bit", shape: "square" },
+  { key: "MXFP4", family: "4bit", shape: "diamond" },
+  { key: "BF16", family: "16bit", shape: "circle" },
+  { key: "未标注 / 未公开", family: "unknown", shape: "circle" },
+];
+const famColor = k => FAMILIES.find(f => f.key === k).color;
+const shapeOf = sub => (SUBTYPES.find(s => s.key === sub) || { shape: "circle" }).shape;
+
+const state = {
+  source: Object.keys(DATA.sources)[0],
+  scenario: null,
+  models: new Set(DATA.models),
+  formats: new Set(SUBTYPES.map(s => s.key)),
+  ttft: null, tps: null, logY: false, shared: false, labels: true,
+  hiddenEntries: new Set(), cats: new Set(["国内云厂商"]), hlMode: true,
+  sortKey: "tps", sortDir: -1,
+};
+
+const $ = id => document.getElementById(id);
+// highlight key: company name when known (unifies 阿里云百炼 / Alibaba Cloud Int.), else provider name
+const hlKey = r => r.company || r.provider.replace(/ \((fp4|fp8)\)$/i, "");
+// in highlight mode the category chips pick which points get the ring; otherwise they filter
+const isHlRec = r => state.hlMode && state.cats.has(r.category);
+const el = (tag, attrs = {}, text) => {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+  if (text != null) n.textContent = text;
+  return n;
+};
+const svgEl = (tag, attrs = {}) => {
+  const n = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+  return n;
+};
+const fmtNum = (v, d) => v == null ? "—" : Number(v).toFixed(d);
+
+function scenariosFor(src) {
+  const seen = [];
+  for (const r of DATA.records) if (r.source === src && !seen.includes(r.scenario)) seen.push(r.scenario);
+  return seen;
+}
+
+function segButtons(container, items, current, onPick) {
+  container.replaceChildren();
+  for (const it of items) {
+    const b = el("button", { type: "button", "aria-pressed": String(it === current) }, it);
+    b.addEventListener("click", () => onPick(it));
+    container.appendChild(b);
+  }
+}
+
+function chips(container, items, set, onToggle, labelOf = x => x) {
+  container.replaceChildren();
+  for (const it of items) {
+    const b = el("button", { type: "button", class: "chip", "aria-pressed": String(set.has(it)) }, labelOf(it));
+    b.addEventListener("click", () => onToggle(it));
+    container.appendChild(b);
+  }
+}
+
+function fillSelect(sel, options, value) {
+  sel.replaceChildren();
+  for (const [k, label] of options) {
+    const o = el("option", { value: k }, label);
+    if (k === value) o.selected = true;
+    sel.appendChild(o);
+  }
+}
+
+function setSource(src) {
+  state.source = src;
+  const cfg = DATA.sources[src];
+  const scns = scenariosFor(src);
+  if (!scns.includes(state.scenario)) state.scenario = scns[0];
+  state.ttft = cfg.defaults.ttft;
+  state.tps = cfg.defaults.tps;
+  render();
+}
+
+function currentRecords() {
+  return DATA.records.filter(r =>
+    r.source === state.source && r.scenario === state.scenario &&
+    state.models.has(r.model) && state.formats.has(r.subtype) && !state.hiddenEntries.has(r.entry) && (state.hlMode || state.cats.has(r.category)) &&
+    r.ttft[state.ttft] != null && r.tps[state.tps] != null);
+}
+
+function paretoFrontier(points) {
+  // maximise x (TPS), minimise y (TTFT)
+  const sorted = [...points].sort((a, b) => b.x - a.x || a.y - b.y);
+  const front = [];
+  let best = Infinity;
+  for (const p of sorted) if (p.y < best) { front.push(p); best = p.y; }
+  return front.sort((a, b) => a.x - b.x);
+}
+
+function niceTicks(min, max, count = 5) {
+  const span = max - min || 1;
+  const step0 = span / count;
+  const mag = Math.pow(10, Math.floor(Math.log10(step0)));
+  const step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => span / s <= count) || 10 * mag;
+  const ticks = [];
+  for (let v = Math.ceil(min / step) * step; v <= max + 1e-9; v += step) ticks.push(+v.toFixed(10));
+  return ticks;
+}
+function logTicks(min, max) {
+  const out = [];
+  for (let e = Math.floor(Math.log10(min)); e <= Math.ceil(Math.log10(max)); e++)
+    for (const m of [1, 2, 5]) { const v = m * Math.pow(10, e); if (v >= min * 0.999 && v <= max * 1.001) out.push(v); }
+  return out;
+}
+
+function drawMarker(g, shape, x, y, r, fill) {
+  let m;
+  if (shape === "square") m = svgEl("rect", { x: x - r, y: y - r, width: 2 * r, height: 2 * r, rx: 1.5 });
+  else if (shape === "diamond") m = svgEl("path", { d: `M${x},${y - r * 1.3}L${x + r * 1.3},${y}L${x},${y + r * 1.3}L${x - r * 1.3},${y}Z` });
+  else m = svgEl("circle", { cx: x, cy: y, r });
+  m.setAttribute("class", "mark");
+  m.style.fill = fill;
+  g.appendChild(m);
+  return m;
+}
+
+const tip = $("tip");
+function showTip(evt, r, anchor) {
+  const cfg = DATA.sources[state.source];
+  const tpsLabel = cfg.tpsStats.find(s => s[0] === state.tps)[1];
+  const ttftLabel = cfg.ttftStats.find(s => s[0] === state.ttft)[1];
+  tip.replaceChildren();
+  const vals = el("div", { class: "vals" });
+  const v1 = el("div"); v1.append(el("div", { class: "v" }, `${fmtNum(r.tps[state.tps], 1)} tok/s`), el("div", { class: "k" }, `TPS · ${tpsLabel}`));
+  const v2 = el("div"); v2.append(el("div", { class: "v" }, `${fmtNum(r.ttft[state.ttft], 2)} s`), el("div", { class: "k" }, `TTFT · ${ttftLabel}`));
+  vals.append(v1, v2);
+  const name = el("div", { class: "name" });
+  const key = el("span", { class: "key" }); key.style.borderColor = famColor(r.family);
+  name.append(key, document.createTextNode(r.provider));
+  tip.append(vals, name);
+  const lines = [
+    `${r.model} · ${r.entry}${r.endpoint ? " · " + r.endpoint : ""}`,
+    `厂商类别：${r.category}${r.company && r.company !== r.provider ? " · " + r.company : ""}${r.catNote ? "（" + r.catNote + "）" : ""}`,
+    `部署格式：${r.deploy || "—"}`,
+    `官方权重：${r.official}`,
+    `上下文：${r.scenario}${r.n ? " · 样本 " + r.n : ""}`,
+    `统计区间：${r.window}`,
+  ];
+  if (r.note) lines.push(r.note);
+  for (const t of lines) tip.append(el("div", { class: "meta" }, t));
+  tip.style.display = "block";
+  const box = anchor ? anchor.getBoundingClientRect() : { left: evt.clientX, top: evt.clientY, width: 0, height: 0 };
+  const px = anchor ? box.left + box.width / 2 : evt.clientX;
+  const py = anchor ? box.top : evt.clientY;
+  const tw = tip.offsetWidth, th = tip.offsetHeight;
+  let left = px + 14, top = py - th - 10;
+  if (left + tw > innerWidth - 8) left = px - tw - 14;
+  if (top < 8) top = py + 18;
+  tip.style.left = `${Math.max(8, left)}px`;
+  tip.style.top = `${top}px`;
+}
+const hideTip = () => { tip.style.display = "none"; };
+
+function renderCharts(recs) {
+  const box = $("charts");
+  box.replaceChildren();
+  const cfg = DATA.sources[state.source];
+  const models = DATA.models.filter(m => state.models.has(m));
+  const W = 520, H = 380, M = { l: 48, r: 16, t: 12, b: 40 };
+  const domain = rs => {
+    const xs = rs.map(r => r.tps[state.tps]), ys = rs.map(r => r.ttft[state.ttft]);
+    return {
+      xMax: Math.max(1, ...xs) * 1.08,
+      yMin: state.logY ? Math.max(0.01, Math.min(...ys) * 0.8) : 0,
+      yMax: Math.max(0.1, ...ys) * (state.logY ? 1.25 : 1.08),
+    };
+  };
+  const sharedDom = domain(recs);
+  const tpsLabel = cfg.tpsStats.find(s => s[0] === state.tps)[1];
+  const ttftLabel = cfg.ttftStats.find(s => s[0] === state.ttft)[1];
+
+  for (const m of models) {
+    const card = el("section", { class: "panel chart", "aria-label": m });
+    const head = el("div", { class: "row", style: "justify-content: space-between" });
+    const pts = recs.filter(r => r.model === m);
+    head.append(el("h2", {}, m), el("span", { class: "count" }, `${pts.length} 个端点`));
+    card.append(head, el("div", { class: "fmt" }, `官方权重格式：${DATA.officialFormats[m] || "—"}`));
+    if (!pts.length) {
+      const msg = "当前筛选下没有数据点。";
+      card.append(el("div", { class: "empty" }, msg));
+      box.append(card);
+      continue;
+    }
+    const { xMax, yMin, yMax } = state.shared ? sharedDom : domain(pts);
+    const sx = v => M.l + (v / xMax) * (W - M.l - M.r);
+    const sy = state.logY
+      ? v => M.t + (1 - (Math.log10(v) - Math.log10(yMin)) / (Math.log10(yMax) - Math.log10(yMin))) * (H - M.t - M.b)
+      : v => M.t + (1 - v / yMax) * (H - M.t - M.b);
+    const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `${m}：TPS 与 TTFT 散点图，${pts.length} 个端点` });
+    // grid + axes
+    for (const t of niceTicks(0, xMax)) {
+      const x = sx(t);
+      svg.append(svgEl("line", { class: "gl", x1: x, x2: x, y1: M.t, y2: H - M.b }));
+      const tx = svgEl("text", { x, y: H - M.b + 14, "text-anchor": "middle" }); tx.textContent = t; svg.append(tx);
+    }
+    const yt = state.logY ? logTicks(yMin, yMax) : niceTicks(0, yMax);
+    for (const t of yt) {
+      const y = sy(t);
+      svg.append(svgEl("line", { class: "gl", x1: M.l, x2: W - M.r, y1: y, y2: y }));
+      const ty = svgEl("text", { x: M.l - 6, y: y + 3.5, "text-anchor": "end" }); ty.textContent = t; svg.append(ty);
+    }
+    svg.append(svgEl("line", { class: "ax", x1: M.l, x2: W - M.r, y1: H - M.b, y2: H - M.b }));
+    svg.append(svgEl("line", { class: "ax", x1: M.l, x2: M.l, y1: M.t, y2: H - M.b }));
+    const xl = svgEl("text", { x: (M.l + W - M.r) / 2, y: H - 6, "text-anchor": "middle" });
+    xl.textContent = `${cfg.tpsDef} · ${tpsLabel}（tok/s）→`; svg.append(xl);
+    const yl = svgEl("text", { x: 12, y: (M.t + H - M.b) / 2, "text-anchor": "middle", transform: `rotate(-90 12 ${(M.t + H - M.b) / 2})` });
+    yl.textContent = `TTFT · ${ttftLabel}（s，越低越好）`; svg.append(yl);
+
+    const P = pts.map(r => ({ r, x: r.tps[state.tps], y: r.ttft[state.ttft] }));
+    const front = paretoFrontier(P);
+    if (front.length > 1) {
+      let d = "";
+      front.forEach((p, i) => { d += `${i ? "L" : "M"}${sx(p.x)},${sy(p.y)}`; });
+      svg.append(svgEl("path", { class: "frontier", d }));
+    }
+    // draw order: unknown formats first, highlighted domestic-cloud points last (on top)
+    const isHl = q => isHlRec(q.r);
+    const rank = q => (isHl(q) ? 2 : 0) + (q.r.family === "unknown" ? 0 : 1);
+    const order = [...P].sort((a, b) => rank(a) - rank(b));
+    for (const p of order) {
+      const g = svgEl("g", { class: `pt ${p.r.family}`, tabindex: 0, role: "button",
+        "aria-label": `${p.r.provider}，TPS ${fmtNum(p.x, 1)}，TTFT ${fmtNum(p.y, 2)} 秒，部署格式 ${p.r.deploy || "未知"}` });
+      const cx = sx(p.x), cy = sy(p.y);
+      g.append(svgEl("circle", { class: "hit", cx, cy, r: 12 }));
+      if (isHl(p)) g.append(svgEl("circle", { class: "cloudring", cx, cy, r: 9 }));
+      else if (P.some(isHl)) g.classList.add("dim");
+      drawMarker(g, shapeOf(p.r.subtype), cx, cy, 5, famColor(p.r.family));
+      g.addEventListener("pointermove", e => showTip(e, p.r));
+      g.addEventListener("pointerleave", hideTip);
+      g.addEventListener("focus", () => showTip(null, p.r, g));
+      g.addEventListener("blur", hideTip);
+      svg.append(g);
+    }
+    const used = [];
+    {
+      for (const p of P.filter(isHl).sort((a, b) => b.x - a.x)) {
+        const x = sx(p.x), y = sy(p.y) - 12;
+        if (used.some(u => Math.abs(u.x - x) < 60 && Math.abs(u.y - y) < 13)) continue;
+        used.push({ x, y });
+        const anchor = x > W - 90 ? "end" : "start";
+        const t = svgEl("text", { class: "dlabel cloud", x: anchor === "end" ? x - 8 : x + 8, y, "text-anchor": anchor });
+        t.textContent = hlKey(p.r); svg.append(t);
+      }
+    }
+    if (state.labels) {
+      for (const p of front.slice(-5)) {
+        const x = sx(p.x), y = sy(p.y) - 9;
+        if (used.some(u => Math.abs(u.x - x) < 70 && Math.abs(u.y - y) < 13)) continue;
+        used.push({ x, y });
+        const anchor = x > W - 90 ? "end" : "start";
+        const t = svgEl("text", { class: "dlabel", x: anchor === "end" ? x - 6 : x + 6, y, "text-anchor": anchor });
+        t.textContent = p.r.provider; svg.append(t);
+      }
+    }
+    card.append(svg);
+    box.append(card);
+  }
+}
+
+function renderLegend(recs) {
+  const lg = $("legend");
+  lg.replaceChildren(el("span", {}, "颜色 = 部署格式位宽，形状 = 4 bit 细分："));
+  const present = new Set(recs.map(r => r.subtype));
+  for (const s of SUBTYPES) {
+    if (!present.has(s.key)) continue;
+    const item = el("span", { class: "item" });
+    const sv = svgEl("svg", { width: 14, height: 14, viewBox: "0 0 14 14" });
+    const g = svgEl("g", { class: `lg ${s.family}` });
+    drawMarker(g, s.shape, 7, 7, 5, famColor(s.family));
+    sv.append(g);
+    item.append(sv, document.createTextNode(s.key));
+    lg.append(item);
+  }
+  if (state.hlMode && recs.some(isHlRec)) {
+    const it = el("span", { class: "item" });
+    const sv2 = svgEl("svg", { width: 20, height: 20, viewBox: "0 0 20 20" });
+    sv2.append(svgEl("circle", { class: "cloudring", cx: 10, cy: 10, r: 8 }));
+    it.append(sv2, document.createTextNode(`外圈 = ${DATA.categories.filter(c => state.cats.has(c)).join("、")}（加粗标注名称）`));
+    lg.append(it);
+  }
+  const fr = el("span", { class: "item" });
+  const sv = svgEl("svg", { width: 22, height: 10 });
+  sv.append(svgEl("path", { class: "frontier", d: "M1,5L21,5" }));
+  fr.append(sv, document.createTextNode("帕累托前沿"));
+  lg.append(fr);
+}
+
+function renderSetting() {
+  const cfg = DATA.sources[state.source];
+  const box = $("setting");
+  box.replaceChildren();
+  const dl = el("dl");
+  const add = (k, v) => { dl.append(el("dt", {}, k), el("dd", {}, v)); };
+  add("信源", state.source);
+  add("测试设定", cfg.setting);
+  add("上下文长度", state.scenario);
+  add("横轴口径", cfg.tpsDef);
+  add("统计区间", cfg.window);
+  box.append(dl);
+}
+
+const COLS = [
+  ["model", "模型", r => r.model], ["entry", "条目/变体", r => r.entry], ["provider", "厂商", r => r.provider], ["category", "类别", r => r.category],
+  ["deploy", "部署格式", r => r.deploy], ["official", "官方权重格式", r => r.official],
+  ["tps", "TPS", r => r.tps[state.tps], 1], ["ttft", "TTFT (s)", r => r.ttft[state.ttft], 2],
+  ["n", "样本数", r => r.n, 0], ["scenario", "上下文", r => r.scenario], ["window", "统计区间", r => r.window],
+  ["url", "链接", r => r.url],
+];
+function renderTable(recs) {
+  const cfg = DATA.sources[state.source];
+  const thead = $("tbl").tHead, tbody = $("tbl").tBodies[0];
+  thead.replaceChildren(); tbody.replaceChildren();
+  const tr = el("tr");
+  for (const [key, label] of COLS) {
+    let text = label;
+    if (key === "tps") text = `TPS · ${cfg.tpsStats.find(s => s[0] === state.tps)[1]}`;
+    if (key === "ttft") text = `TTFT · ${cfg.ttftStats.find(s => s[0] === state.ttft)[1]} (s)`;
+    if (state.sortKey === key) text += state.sortDir < 0 ? " ↓" : " ↑";
+    const th = el("th", { scope: "col" }, text);
+    th.addEventListener("click", () => {
+      state.sortDir = state.sortKey === key ? -state.sortDir : (key === "ttft" ? 1 : -1);
+      state.sortKey = key; renderTable(currentRecords());
+    });
+    tr.append(th);
+  }
+  thead.append(tr);
+  const col = COLS.find(c => c[0] === state.sortKey);
+  const rows = [...recs].sort((a, b) => {
+    const va = col[2](a), vb = col[2](b);
+    if (typeof va === "number" || typeof vb === "number") return ((va ?? -Infinity) - (vb ?? -Infinity)) * state.sortDir;
+    return String(va ?? "").localeCompare(String(vb ?? ""), "zh") * state.sortDir;
+  });
+  for (const r of rows) {
+    const row = el("tr");
+    for (const [key, , get, digits] of COLS) {
+      const v = get(r);
+      const td = el("td", digits != null ? { class: "num" } : {});
+      if (key === "url" && v) { const a = el("a", { href: v, target: "_blank", rel: "noopener" }, "打开"); td.append(a); }
+      else td.textContent = digits != null ? fmtNum(v, digits) : (v ?? "");
+      row.append(td);
+    }
+    tbody.append(row);
+  }
+  $("tableCount").textContent = `${recs.length} 行`;
+}
+
+function render() {
+  const cfg = DATA.sources[state.source];
+  segButtons($("srcSeg"), Object.keys(DATA.sources), state.source, setSource);
+  segButtons($("scnSeg"), scenariosFor(state.source), state.scenario, s => { state.scenario = s; render(); });
+  chips($("modelChips"), DATA.models, state.models, m => { state.models.has(m) ? state.models.delete(m) : state.models.add(m); render(); });
+  chips($("fmtChips"), SUBTYPES.map(s => s.key), state.formats, f => { state.formats.has(f) ? state.formats.delete(f) : state.formats.add(f); render(); });
+  chips($("catChips"), DATA.categories, state.cats, c => { state.cats.has(c) ? state.cats.delete(c) : state.cats.add(c); render(); });
+  const entries = [...new Set(DATA.records.filter(r => r.source === state.source && state.models.has(r.model)).map(r => r.entry))];
+  const shown = new Set(entries.filter(e => !state.hiddenEntries.has(e)));
+  chips($("entryChips"), entries, shown, e => { state.hiddenEntries.has(e) ? state.hiddenEntries.delete(e) : state.hiddenEntries.add(e); render(); });
+  fillSelect($("tpsStat"), cfg.tpsStats, state.tps);
+  fillSelect($("ttftStat"), cfg.ttftStats, state.ttft);
+  $("hlToggle").setAttribute("aria-pressed", String(state.hlMode));
+  const recs = currentRecords();
+  renderSetting();
+  renderLegend(recs);
+  renderCharts(recs);
+  renderTable(recs);
+}
+
+$("tpsStat").addEventListener("change", e => { state.tps = e.target.value; render(); });
+$("ttftStat").addEventListener("change", e => { state.ttft = e.target.value; render(); });
+$("hlToggle").addEventListener("click", () => { state.hlMode = !state.hlMode; render(); });
+$("shared").addEventListener("change", e => { state.shared = e.target.checked; render(); });
+$("logY").addEventListener("change", e => { state.logY = e.target.checked; render(); });
+$("labels").addEventListener("change", e => { state.labels = e.target.checked; render(); });
+$("themeBtn").addEventListener("click", () => {
+  const root = document.documentElement;
+  const dark = root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+  root.dataset.theme = dark ? "light" : "dark";
+});
+setSource(state.source);
+</script>
+</body>
+</html>
