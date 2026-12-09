@@ -230,7 +230,7 @@ def official_format():
     try:
         cfg_txt = http(f"https://www.modelscope.cn/models/{repo}/resolve/master/config.json", tries=2)
     except RuntimeError as e:
-        # as of 2026-12-09 no public weights: ModelScope 404, HF zai-org/GLM-5.4 returns 401 (gated/private)
+        # as of 2026-12-09 no public weights: ModelScope 404; HF zai-org/GLM-5.4 returns 401, same as a nonexistent repo; AA lists it as Proprietary
         print("GLM-5.4 official weights not public:", e)
         return None
     cfg = json.loads(cfg_txt)
