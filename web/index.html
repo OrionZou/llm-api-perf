@@ -127,15 +127,19 @@ td a { color: var(--accent); }
     <h1>大模型 API 推理性能：TPS × TTFT</h1>
     <button class="theme-btn" id="themeBtn" type="button">切换深色 / 浅色</button>
   </header>
-  <p class="sub">每个点是某信源中的一个厂商端点。横轴 TPS（越右越快），纵轴 TTFT（越低越快），右下角最好。各信源测试设定不同，<b>不做跨信源比较</b>。</p>
+  <p class="sub">每个点是某信源中的一个厂商端点。横轴 TPS（越右越快），纵轴 TTFT（越低越快），右下角最好。各信源测试设定（输入长度、统计量、测试地点、吞吐是否含 TTFT）不同，<b>绝对值不宜跨信源直接比较</b>；“按模型”视图下每张图标注各自口径。</p>
 
   <section class="panel config" aria-label="筛选">
     <div class="row">
-      <div class="ctl"><span class="lbl">信源</span><div class="seg" id="srcSeg" role="group" aria-label="信源"></div></div>
-      <div class="ctl"><span class="lbl">上下文长度</span><div class="seg" id="scnSeg" role="group" aria-label="上下文长度"></div></div>
+      <div class="ctl"><span class="lbl">视图</span><div class="seg" id="viewSeg" role="group" aria-label="视图"></div></div>
     </div>
     <div class="row">
-      <div class="ctl"><span class="lbl">模型</span><div id="modelChips" class="ctl" role="group" aria-label="模型"></div></div>
+      <div class="ctl" id="srcCtl"><span class="lbl">信源</span><div class="seg" id="srcSeg" role="group" aria-label="信源"></div></div>
+      <div class="ctl" id="oneModelCtl"><span class="lbl">模型</span><div class="seg" id="oneModelSeg" role="group" aria-label="模型"></div></div>
+      <div class="ctl"><span class="lbl" id="scnLbl">上下文长度</span><div class="seg" id="scnSeg" role="group" aria-label="上下文长度"></div></div>
+    </div>
+    <div class="row">
+      <div class="ctl" id="modelChipsCtl"><span class="lbl">模型</span><div id="modelChips" class="ctl" role="group" aria-label="模型"></div></div>
       <div class="ctl"><span class="lbl">部署格式</span><div id="fmtChips" class="ctl" role="group" aria-label="部署格式"></div></div>
     </div>
     <div class="row">
@@ -150,7 +154,7 @@ td a { color: var(--accent); }
       <div class="ctl"><span class="lbl">横轴 TPS</span><select id="tpsStat" aria-label="TPS 统计量"></select></div>
       <div class="ctl"><span class="lbl">纵轴 TTFT</span><select id="ttftStat" aria-label="TTFT 统计量"></select></div>
       <label class="check"><input type="checkbox" id="logY"> TTFT 对数轴</label>
-      <label class="check"><input type="checkbox" id="shared"> 各模型共用坐标轴</label>
+      <label class="check"><input type="checkbox" id="shared"> 各图共用坐标轴</label>
       <label class="check"><input type="checkbox" id="labels" checked> 标注前沿厂商</label>
     </div>
   </section>
@@ -192,8 +196,12 @@ const famColor = k => FAMILIES.find(f => f.key === k).color;
 const shapeOf = sub => (SUBTYPES.find(s => s.key === sub) || { shape: "circle" }).shape;
 
 const state = {
+  view: "source",            // "source": one source, panels per model; "model": one model, panels per source
   source: Object.keys(DATA.sources)[0],
   scenario: null,
+  model: DATA.models[0],
+  aaScenario: null,          // context tier used for AA panels in model view
+  mTps: "p50", mTtft: "p50", // requested stats in model view (fall back per source when unavailable)
   models: new Set(DATA.models),
   formats: new Set(SUBTYPES.map(s => s.key)),
   ttft: null, tps: null, logY: false, shared: false, labels: true,
@@ -252,6 +260,41 @@ function fillSelect(sel, options, value) {
   }
 }
 
+const VIEWS = [["source", "按信源：比较同一信源下的不同模型"], ["model", "按模型：比较同一模型在不同信源"]];
+const M_TPS = [["p50", "P50"], ["p75", "P75 慢尾"], ["p90", "P90 慢尾"], ["p95", "P95 慢尾"], ["p99", "P99 慢尾"], ["mean", "均值"]];
+const M_TTFT = [["p50", "P50"], ["p75", "P75"], ["p90", "P90"], ["p95", "P95"], ["p99", "P99"], ["mean", "均值"]];
+const AA = "Artificial Analysis";
+
+// stat keys actually used for a source (model view falls back to the source default when unavailable)
+function statKeys(src) {
+  const cfg = DATA.sources[src];
+  if (state.view === "source") return { tps: state.tps, ttft: state.ttft };
+  const has = (list, k) => list.some(s => s[0] === k);
+  return {
+    tps: has(cfg.tpsStats, state.mTps) ? state.mTps : cfg.defaults.tps,
+    ttft: has(cfg.ttftStats, state.mTtft) ? state.mTtft : cfg.defaults.ttft,
+  };
+}
+const statLabel = (src, kind) => {
+  const cfg = DATA.sources[src], k = statKeys(src)[kind];
+  return (kind === "tps" ? cfg.tpsStats : cfg.ttftStats).find(s => s[0] === k)[1];
+};
+const tpsOf = r => r.tps[statKeys(r.source).tps];
+const ttftOf = r => r.ttft[statKeys(r.source).ttft];
+const scenarioOk = r => state.view === "source" ? r.scenario === state.scenario
+  : (r.source !== AA || r.scenario === state.aaScenario);
+
+function panels() {
+  if (state.view === "source")
+    return DATA.models.filter(m => state.models.has(m)).map(m => ({
+      key: m, title: m, sub: `官方权重格式：${DATA.officialFormats[m] || "—"}`, match: r => r.model === m, source: state.source }));
+  return Object.keys(DATA.sources).map(src => {
+    const cfg = DATA.sources[src];
+    const scn = src === AA ? state.aaScenario : scenariosFor(src)[0];
+    return { key: src, title: src, sub: `${cfg.tpsDef} · ${scn}`, match: r => r.source === src, source: src };
+  });
+}
+
 function setSource(src) {
   state.source = src;
   const cfg = DATA.sources[src];
@@ -264,9 +307,9 @@ function setSource(src) {
 
 function currentRecords() {
   return DATA.records.filter(r =>
-    r.source === state.source && r.scenario === state.scenario &&
-    state.models.has(r.model) && state.formats.has(r.subtype) && !state.hiddenEntries.has(r.entry) && (state.hlMode || state.cats.has(r.category)) &&
-    r.ttft[state.ttft] != null && r.tps[state.tps] != null);
+    (state.view === "source" ? r.source === state.source && state.models.has(r.model) : r.model === state.model) &&
+    scenarioOk(r) && state.formats.has(r.subtype) && !state.hiddenEntries.has(r.entry) &&
+    (state.hlMode || state.cats.has(r.category)) && tpsOf(r) != null && ttftOf(r) != null);
 }
 
 function paretoFrontier(points) {
@@ -307,20 +350,18 @@ function drawMarker(g, shape, x, y, r, fill) {
 
 const tip = $("tip");
 function showTip(evt, r, anchor) {
-  const cfg = DATA.sources[state.source];
-  const tpsLabel = cfg.tpsStats.find(s => s[0] === state.tps)[1];
-  const ttftLabel = cfg.ttftStats.find(s => s[0] === state.ttft)[1];
+  const tpsLabel = statLabel(r.source, "tps"), ttftLabel = statLabel(r.source, "ttft");
   tip.replaceChildren();
   const vals = el("div", { class: "vals" });
-  const v1 = el("div"); v1.append(el("div", { class: "v" }, `${fmtNum(r.tps[state.tps], 1)} tok/s`), el("div", { class: "k" }, `TPS · ${tpsLabel}`));
-  const v2 = el("div"); v2.append(el("div", { class: "v" }, `${fmtNum(r.ttft[state.ttft], 2)} s`), el("div", { class: "k" }, `TTFT · ${ttftLabel}`));
+  const v1 = el("div"); v1.append(el("div", { class: "v" }, `${fmtNum(tpsOf(r), 1)} tok/s`), el("div", { class: "k" }, `TPS · ${tpsLabel}`));
+  const v2 = el("div"); v2.append(el("div", { class: "v" }, `${fmtNum(ttftOf(r), 2)} s`), el("div", { class: "k" }, `TTFT · ${ttftLabel}`));
   vals.append(v1, v2);
   const name = el("div", { class: "name" });
   const key = el("span", { class: "key" }); key.style.borderColor = famColor(r.family);
   name.append(key, document.createTextNode(r.provider));
   tip.append(vals, name);
   const lines = [
-    `${r.model} · ${r.entry}${r.endpoint ? " · " + r.endpoint : ""}`,
+    `${r.source} · ${r.model} · ${r.entry}${r.endpoint ? " · " + r.endpoint : ""}`,
     `厂商类别：${r.category}${r.company && r.company !== r.provider ? " · " + r.company : ""}${r.catNote ? "（" + r.catNote + "）" : ""}`,
     `部署格式：${r.deploy || "—"}`,
     `官方权重：${r.official}`,
@@ -345,27 +386,26 @@ const hideTip = () => { tip.style.display = "none"; };
 function renderCharts(recs) {
   const box = $("charts");
   box.replaceChildren();
-  const cfg = DATA.sources[state.source];
-  const models = DATA.models.filter(m => state.models.has(m));
   const W = 520, H = 380, M = { l: 48, r: 16, t: 12, b: 40 };
   const domain = rs => {
-    const xs = rs.map(r => r.tps[state.tps]), ys = rs.map(r => r.ttft[state.ttft]);
+    const xs = rs.map(tpsOf), ys = rs.map(ttftOf);
     return {
       xMax: Math.max(1, ...xs) * 1.08,
       yMin: state.logY ? Math.max(0.01, Math.min(...ys) * 0.8) : 0,
       yMax: Math.max(0.1, ...ys) * (state.logY ? 1.25 : 1.08),
     };
   };
-  const sharedDom = domain(recs);
-  const tpsLabel = cfg.tpsStats.find(s => s[0] === state.tps)[1];
-  const ttftLabel = cfg.ttftStats.find(s => s[0] === state.ttft)[1];
+  const sharedDom = recs.length ? domain(recs) : null;
 
-  for (const m of models) {
+  for (const pn of panels()) {
+    const m = pn.title;
+    const cfg = DATA.sources[pn.source];
+    const tpsLabel = statLabel(pn.source, "tps"), ttftLabel = statLabel(pn.source, "ttft");
     const card = el("section", { class: "panel chart", "aria-label": m });
     const head = el("div", { class: "row", style: "justify-content: space-between" });
-    const pts = recs.filter(r => r.model === m);
+    const pts = recs.filter(pn.match);
     head.append(el("h2", {}, m), el("span", { class: "count" }, `${pts.length} 个端点`));
-    card.append(head, el("div", { class: "fmt" }, `官方权重格式：${DATA.officialFormats[m] || "—"}`));
+    card.append(head, el("div", { class: "fmt" }, pn.sub));
     if (!pts.length) {
       const msg = "当前筛选下没有数据点。";
       card.append(el("div", { class: "empty" }, msg));
@@ -397,7 +437,7 @@ function renderCharts(recs) {
     const yl = svgEl("text", { x: 12, y: (M.t + H - M.b) / 2, "text-anchor": "middle", transform: `rotate(-90 12 ${(M.t + H - M.b) / 2})` });
     yl.textContent = `TTFT · ${ttftLabel}（s，越低越好）`; svg.append(yl);
 
-    const P = pts.map(r => ({ r, x: r.tps[state.tps], y: r.ttft[state.ttft] }));
+    const P = pts.map(r => ({ r, x: tpsOf(r), y: ttftOf(r) }));
     const front = paretoFrontier(P);
     if (front.length > 1) {
       let d = "";
@@ -477,11 +517,21 @@ function renderLegend(recs) {
 }
 
 function renderSetting() {
-  const cfg = DATA.sources[state.source];
   const box = $("setting");
   box.replaceChildren();
   const dl = el("dl");
   const add = (k, v) => { dl.append(el("dt", {}, k), el("dd", {}, v)); };
+  if (state.view === "model") {
+    add("模型", `${state.model}（官方权重格式：${DATA.officialFormats[state.model] || "—"}）`);
+    for (const src of Object.keys(DATA.sources)) {
+      const cfg = DATA.sources[src];
+      const scn = src === AA ? state.aaScenario : scenariosFor(src)[0];
+      add(src, `${cfg.tpsDef}；TPS ${statLabel(src, "tps")} / TTFT ${statLabel(src, "ttft")}；上下文 ${scn}；${cfg.window}。${cfg.setting}`);
+    }
+    box.append(dl);
+    return;
+  }
+  const cfg = DATA.sources[state.source];
   add("信源", state.source);
   add("测试设定", cfg.setting);
   add("上下文长度", state.scenario);
@@ -491,21 +541,18 @@ function renderSetting() {
 }
 
 const COLS = [
-  ["model", "模型", r => r.model], ["entry", "条目/变体", r => r.entry], ["provider", "厂商", r => r.provider], ["category", "类别", r => r.category],
+  ["source", "信源", r => r.source], ["model", "模型", r => r.model], ["entry", "条目/变体", r => r.entry], ["provider", "厂商", r => r.provider], ["category", "类别", r => r.category],
   ["deploy", "部署格式", r => r.deploy], ["official", "官方权重格式", r => r.official],
-  ["tps", "TPS", r => r.tps[state.tps], 1], ["ttft", "TTFT (s)", r => r.ttft[state.ttft], 2],
+  ["tps", "TPS", tpsOf, 1], ["ttft", "TTFT (s)", ttftOf, 2], ["stat", "统计量", r => `TPS ${statLabel(r.source, "tps")} / TTFT ${statLabel(r.source, "ttft")}`],
   ["n", "样本数", r => r.n, 0], ["scenario", "上下文", r => r.scenario], ["window", "统计区间", r => r.window],
   ["url", "链接", r => r.url],
 ];
 function renderTable(recs) {
-  const cfg = DATA.sources[state.source];
   const thead = $("tbl").tHead, tbody = $("tbl").tBodies[0];
   thead.replaceChildren(); tbody.replaceChildren();
   const tr = el("tr");
   for (const [key, label] of COLS) {
     let text = label;
-    if (key === "tps") text = `TPS · ${cfg.tpsStats.find(s => s[0] === state.tps)[1]}`;
-    if (key === "ttft") text = `TTFT · ${cfg.ttftStats.find(s => s[0] === state.ttft)[1]} (s)`;
     if (state.sortKey === key) text += state.sortDir < 0 ? " ↓" : " ↑";
     const th = el("th", { scope: "col" }, text);
     th.addEventListener("click", () => {
@@ -537,16 +584,29 @@ function renderTable(recs) {
 
 function render() {
   const cfg = DATA.sources[state.source];
+  const byModel = state.view === "model";
+  if (!state.aaScenario) state.aaScenario = scenariosFor(AA)[0];
+  segButtons($("viewSeg"), VIEWS.map(v => v[1]), VIEWS.find(v => v[0] === state.view)[1],
+    lbl => { state.view = VIEWS.find(v => v[1] === lbl)[0]; render(); });
+  // 3 source panels fit one row; 4 model panels go 2 x 2
+  $("charts").style.gridTemplateColumns = byModel ? "repeat(auto-fit, minmax(min(100%, 440px), 1fr))" : "";
+  $("srcCtl").style.display = byModel ? "none" : "";
+  $("modelChipsCtl").style.display = byModel ? "none" : "";
+  $("oneModelCtl").style.display = byModel ? "" : "none";
   segButtons($("srcSeg"), Object.keys(DATA.sources), state.source, setSource);
-  segButtons($("scnSeg"), scenariosFor(state.source), state.scenario, s => { state.scenario = s; render(); });
+  segButtons($("oneModelSeg"), DATA.models, state.model, m => { state.model = m; render(); });
+  $("scnLbl").textContent = byModel ? "AA 上下文长度" : "上下文长度";
+  if (byModel) segButtons($("scnSeg"), scenariosFor(AA), state.aaScenario, s => { state.aaScenario = s; render(); });
+  else segButtons($("scnSeg"), scenariosFor(state.source), state.scenario, s => { state.scenario = s; render(); });
   chips($("modelChips"), DATA.models, state.models, m => { state.models.has(m) ? state.models.delete(m) : state.models.add(m); render(); });
   chips($("fmtChips"), SUBTYPES.map(s => s.key), state.formats, f => { state.formats.has(f) ? state.formats.delete(f) : state.formats.add(f); render(); });
   chips($("catChips"), DATA.categories, state.cats, c => { state.cats.has(c) ? state.cats.delete(c) : state.cats.add(c); render(); });
-  const entries = [...new Set(DATA.records.filter(r => r.source === state.source && state.models.has(r.model)).map(r => r.entry))];
+  const entries = [...new Set(DATA.records.filter(r => byModel ? r.model === state.model
+    : r.source === state.source && state.models.has(r.model)).map(r => r.entry))];
   const shown = new Set(entries.filter(e => !state.hiddenEntries.has(e)));
   chips($("entryChips"), entries, shown, e => { state.hiddenEntries.has(e) ? state.hiddenEntries.delete(e) : state.hiddenEntries.add(e); render(); });
-  fillSelect($("tpsStat"), cfg.tpsStats, state.tps);
-  fillSelect($("ttftStat"), cfg.ttftStats, state.ttft);
+  fillSelect($("tpsStat"), byModel ? M_TPS : cfg.tpsStats, byModel ? state.mTps : state.tps);
+  fillSelect($("ttftStat"), byModel ? M_TTFT : cfg.ttftStats, byModel ? state.mTtft : state.ttft);
   $("hlToggle").setAttribute("aria-pressed", String(state.hlMode));
   const recs = currentRecords();
   renderSetting();
@@ -555,8 +615,8 @@ function render() {
   renderTable(recs);
 }
 
-$("tpsStat").addEventListener("change", e => { state.tps = e.target.value; render(); });
-$("ttftStat").addEventListener("change", e => { state.ttft = e.target.value; render(); });
+$("tpsStat").addEventListener("change", e => { state.view === "model" ? state.mTps = e.target.value : state.tps = e.target.value; render(); });
+$("ttftStat").addEventListener("change", e => { state.view === "model" ? state.mTtft = e.target.value : state.ttft = e.target.value; render(); });
 $("hlToggle").addEventListener("click", () => { state.hlMode = !state.hlMode; render(); });
 $("shared").addEventListener("change", e => { state.shared = e.target.checked; render(); });
 $("logY").addEventListener("change", e => { state.logY = e.target.checked; render(); });
