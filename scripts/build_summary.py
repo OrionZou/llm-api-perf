@@ -25,21 +25,23 @@ RAW = ROOT / "data" / "raw"
 OUT_MD = ROOT / "docs" / "summary.md"
 OUT_XLSX = ROOT / "docs" / "summary.xlsx"
 
-MODELS = ["GLM 5.3", "DeepSeek V4.1 Flash", "Kimi K3.1 Pro"]
+MODELS = ["GLM 5.3", "GLM 5.4", "DeepSeek V4.1 Flash", "Kimi K3.1 Pro"]
 
 OVERVIEW_HEADERS = ["信源", "TTFT 统计量", "吞吐口径", "输入长度", "测试地点", "测试频率", "统计区间", "部署格式（量化）", "原始文件"]
 OVERVIEW_ROWS = [
-    ["AI Ping", "站点公布 P90（序列口径）；另由逐请求日志算出 P50/P75/P90/P95/P99/均值", "Decode TPS（不含TTFT），算术平均；另由逐请求日志算出 P50~P99", "官网未公开；日志显示输入几十~几百 token，输出约 1024 token", "国内 北京/上海/深圳/成都", "7×24 持续；日志显示每服务商每 6 小时约 5 次请求", "近 7 日（2026-12-01 12:00 ~ 12-08 12:00 北京时间）", "未公开", "data/raw/aiping.csv"],
+    ["AI Ping", "站点公布 P90（序列口径）；另由逐请求日志算出 P50/P75/P90/P95/P99/均值", "Decode TPS（不含TTFT），算术平均；另由逐请求日志算出 P50~P99", "官网未公开；日志显示输入几十~几百 token，输出约 1024 token", "国内 北京/上海/深圳/成都", "7×24 持续；日志显示每服务商每 6 小时约 5 次请求", "近 7 日（2026-12-01 12:00 ~ 12-08 12:00 北京时间；GLM 5.4 为 12-02 18:00 ~ 12-09 12:00）", "未公开", "data/raw/aiping.csv"],
     ["中国信通院报告", "月均值", "Decode TPS（不含TTFT），月均值", "约 50~200 token", "国内+海外节点混合", "每日 5 个不同整点，连续发送多次请求", "2026-08 月均（报告覆盖 2026-01 ~ 08）", "未披露", "data/raw/caict.csv"],
-    ["OpenRouter", "P50", "含 TTFT，P50", "真实用户流量，不固定", "不固定", "持续（真实用户流量，非定时测试）", "滚动最近 30 分钟（抓取 2026-12-08 08:09 UTC）", "逐端点标注（厂商自报，约 1/3 为 unknown）", "data/raw/openrouter.csv"],
-    ["Artificial Analysis", "5 日均值（每轮取中位数）", "含 TTFT", "1k / 10k / 100k 三档", "美国 GCP us-central1", "每 6 小时一轮；已弃用模型每 18 小时一轮", "近 5 日（抓取 2026-12-08 08:07 UTC）", "仅少数端点在名称中标注（如 FP4）", "data/raw/artificial_analysis.csv"],
+    ["OpenRouter", "P50", "含 TTFT，P50", "真实用户流量，不固定", "不固定", "持续（真实用户流量，非定时测试）", "滚动最近 30 分钟（抓取 2026-12-08 08:09 UTC；GLM 5.4 为 12-09）", "逐端点标注（厂商自报，约 1/3 为 unknown）", "data/raw/openrouter.csv"],
+    ["Artificial Analysis", "5 日均值（每轮取中位数）", "含 TTFT", "1k / 10k / 100k 三档", "美国 GCP us-central1", "每 6 小时一轮；已弃用模型每 18 小时一轮", "近 5 日（抓取 2026-12-08 08:07 UTC；GLM 5.4 为 12-09）", "仅少数端点在名称中标注（如 FP4）", "data/raw/artificial_analysis.csv"],
 ]
 
 
 AIPING_FREQ = "7×24 持续测试；日志显示每服务商每 6 小时约 5 次请求"
 CAICT_FREQ = "每日 5 个不同整点，连续多次请求"
 OR_FREQ = "持续（真实用户流量）"
-AA_PERIOD = "2026-12-03 08:07 ~ 2026-12-08 08:07 UTC（近 5 日）"
+def aa_period(retrieved):
+    end = datetime.strptime(retrieved, "%Y-%m-%dT%H:%M:%SZ")
+    return f"{end - timedelta(days=5):%Y-%m-%d %H:%M} ~ {end:%Y-%m-%d %H:%M} UTC（近 5 日）"
 
 
 def or_period(r):
@@ -104,7 +106,9 @@ def section_aiping():
         sub = sorted((r for r in rows if r["model_display"] == m), key=lambda r: -(num(r["throughput_tps"]) or 0))
         for r in sub:
             win = r["measurement_window"]
-            flag = "" if "2026-12-01T12" in win else "数据不满 7 日：自 " + win.split("序列 ")[-1][:16]
+            se = re.findall(r"(\d{4}-\d\d-\d\dT\d\d:\d\d)", win)
+            span = (datetime.fromisoformat(se[1]) - datetime.fromisoformat(se[0])).total_seconds() / 86400 if len(se) == 2 else 7
+            flag = "" if span >= 6.9 else "数据不满 7 日：自 " + se[0]
             mt = re.search(r"序列 (\S+?)T(\d\d:\d\d)\S* ~ (\S+?)T(\d\d:\d\d)", win)
             period = f"{mt.group(1)} {mt.group(2)} ~ {mt.group(3)} {mt.group(4)}（北京时间）" if mt else win
             maas = re.search(r"maas_id=(\d+)", r["notes"])
@@ -148,6 +152,8 @@ def section_caict():
     family = {"GLM 5.3": "GLM", "DeepSeek V4.1 Flash": "DeepSeek", "Kimi K3.1 Pro": "Kimi"}
     body = []
     for m in MODELS:
+        if m not in family:  # report predates the model (e.g. GLM 5.4)
+            continue
         seen = OrderedDict()
         for r in rows:
             md = r["model_display"]
@@ -193,7 +199,7 @@ def or_stats(notes):
 
 def section_openrouter():
     rows = load("openrouter.csv")
-    disp = {"z-ai/glm-5.3": "GLM 5.3", "deepseek/deepseek-v4.1-flash": "DeepSeek V4.1 Flash",
+    disp = {"z-ai/glm-5.3": "GLM 5.3", "z-ai/glm-5.4": "GLM 5.4", "deepseek/deepseek-v4.1-flash": "DeepSeek V4.1 Flash",
             "deepseek/deepseek-v4.1-flash-1017": "DeepSeek V4.1 Flash", "moonshotai/kimi-k3.1-pro": "Kimi K3.1 Pro"}
     body = []
     for m in MODELS:
@@ -231,14 +237,14 @@ def section_aa():
             v = re.search(r"AA variant: ([^\[;]*)", r["notes"])
             variant = v.group(1).strip() if v else r["model_display"]
             dep = "deprecated" in (r["measurement_window"] + r["notes"]).lower()
-            grp.setdefault((variant, r["provider"], r["endpoint_tag"], r["url"], dep), {})[r["input_tokens"]] = r
+            grp.setdefault((variant, r["provider"], r["endpoint_tag"], r["url"], dep, r["retrieved_at_utc"]), {})[r["input_tokens"]] = r
         sub = []
-        for (variant, prov, tag, url, dep), d in grp.items():
+        for (variant, prov, tag, url, dep, retrieved), d in grp.items():
             g = lambda k, f: num(d[k][f]) if k in d else None
             sub.append([m, variant, prov, tag,
                         g("1000", "ttft_s"), g("10000", "ttft_s"), g("100000", "ttft_s"),
                         g("1000", "throughput_tps"), g("10000", "throughput_tps"), g("100000", "throughput_tps"),
-                        aa_fmt(d), "每 18 小时一轮（模型已弃用）" if dep else "每 6 小时一轮", AA_PERIOD, url])
+                        aa_fmt(d), "每 18 小时一轮（模型已弃用）" if dep else "每 6 小时一轮", aa_period(retrieved), url])
         body += sorted(sub, key=lambda b: -(b[7] or 0))
     return {
         "title": "Artificial Analysis",
