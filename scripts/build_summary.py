@@ -28,12 +28,14 @@ OUT_XLSX = ROOT / "docs" / "summary.xlsx"
 MODELS = ["GLM 5.3", "GLM 5.4", "DeepSeek V4.1 Flash", "Kimi K3.1 Pro"]
 
 OVERVIEW_HEADERS = ["信源", "TTFT 统计量", "吞吐口径", "输入长度", "测试地点", "测试频率", "统计区间", "部署格式（量化）", "原始文件"]
-OVERVIEW_ROWS = [
-    ["AI Ping", "站点公布 P90（序列口径）；另由逐请求日志算出 P50/P75/P90/P95/P99/均值", "Decode TPS（不含TTFT），算术平均；另由逐请求日志算出 P50~P99", "官网未公开；日志显示输入几十~几百 token，输出约 1024 token", "国内 北京/上海/深圳/成都", "7×24 持续；日志显示每服务商每 6 小时约 5 次请求", "近 7 日（2026-12-01 12:00 ~ 12-08 12:00 北京时间；GLM 5.4 为 12-02 18:00 ~ 12-09 12:00）", "未公开", "data/raw/aiping.csv"],
-    ["中国信通院报告", "月均值", "Decode TPS（不含TTFT），月均值", "约 50~200 token", "国内+海外节点混合", "每日 5 个不同整点，连续发送多次请求", "2026-08 月均（报告覆盖 2026-01 ~ 08）", "未披露", "data/raw/caict.csv"],
-    ["OpenRouter", "P50", "含 TTFT，P50", "真实用户流量，不固定", "不固定", "持续（真实用户流量，非定时测试）", "滚动最近 30 分钟（抓取 2026-12-08 08:09 UTC；GLM 5.4 为 12-09）", "逐端点标注（厂商自报，约 1/3 为 unknown）", "data/raw/openrouter.csv"],
-    ["Artificial Analysis", "5 日均值（每轮取中位数）", "含 TTFT", "1k / 10k / 100k 三档", "美国 GCP us-central1", "每 6 小时一轮；已弃用模型每 18 小时一轮", "近 5 日（抓取 2026-12-08 08:07 UTC；GLM 5.4 为 12-09）", "仅少数端点在名称中标注（如 FP4）", "data/raw/artificial_analysis.csv"],
-]
+def overview_rows():
+        w = windows()
+        return [
+        ["AI Ping", "站点公布 P90（序列口径）；另由逐请求日志算出 P50/P75/P90/P95/P99/均值", "Decode TPS（不含TTFT），算术平均；另由逐请求日志算出 P50~P99", "官网未公开；日志显示输入几十~几百 token，输出约 1024 token", "国内 北京/上海/深圳/成都", "7×24 持续；日志显示每服务商每 6 小时约 5 次请求", w["aiping"], "未公开", "data/raw/aiping.csv"],
+        ["中国信通院报告", "月均值", "Decode TPS（不含TTFT），月均值", "约 50~200 token", "国内+海外节点混合", "每日 5 个不同整点，连续发送多次请求", "2026-08 月均（报告覆盖 2026-01 ~ 08）", "未披露", "data/raw/caict.csv"],
+        ["OpenRouter", "P50", "含 TTFT，P50", "真实用户流量，不固定", "不固定", "持续（真实用户流量，非定时测试）", w["openrouter"], "逐端点标注（厂商自报，约 1/3 为 unknown）", "data/raw/openrouter.csv"],
+        ["Artificial Analysis", "5 日均值（每轮取中位数）", "含 TTFT", "1k / 10k / 100k 三档", "美国 GCP us-central1", "每 6 小时一轮；已弃用模型每 18 小时一轮", w["aa"], "仅少数端点在名称中标注（如 FP4）", "data/raw/artificial_analysis.csv"],
+    ]
 
 
 AIPING_FREQ = "7×24 持续测试；日志显示每服务商每 6 小时约 5 次请求"
@@ -48,10 +50,10 @@ def or_period(r):
     end = datetime.strptime(r["retrieved_at_utc"], "%Y-%m-%dT%H:%M:%SZ")
     mins = [int(x) for x in re.findall(r"window=(\d+) min", r["measurement_window"])]
     ttft_w, tp_w = (mins + [30, 30])[:2]
-    f = lambda w: f"{(end - timedelta(minutes=w)):%m-%d %H:%M} ~ {end:%m-%d %H:%M} UTC"
+    f = lambda w: f"{(end - timedelta(minutes=w)):%Y-%m-%d %H:%M} ~ {end:%m-%d %H:%M} UTC"
     if ttft_w == tp_w:
-        return f"2026-{f(ttft_w)}（最近 {ttft_w} 分钟）"
-    return f"TTFT：2026-{f(ttft_w)}（最近 {ttft_w} 分钟）；吞吐：2026-{f(tp_w)}（样本不足，回退最近 24 小时）"
+        return f"{f(ttft_w)}（最近 {ttft_w} 分钟）"
+    return f"TTFT：{f(ttft_w)}（最近 {ttft_w} 分钟）；吞吐：{f(tp_w)}（样本不足，回退最近 24 小时）"
 
 
 OR_FORMAT = {
@@ -79,6 +81,27 @@ def num(v):
         return float(v)
     except (TypeError, ValueError):
         return None
+
+
+def retrieved(rows):
+    """'YYYY-MM-DD HH:MM UTC' of the rows' fetch time, or 'earliest ~ latest' when they differ by day."""
+    ts = sorted(r["retrieved_at_utc"] for r in rows if r["retrieved_at_utc"])
+    a, b = ts[0][:16].replace("T", " "), ts[-1][:16].replace("T", " ")
+    return f"{b} UTC" if a[:10] == b[:10] else f"{a} ~ {b} UTC（个别条目抓取失败，沿用旧数据）"
+
+
+def windows():
+    """Human-readable measurement window per source, derived from the CSVs (they are refreshed daily)."""
+    ap = [r for r in load("aiping.csv") if r["measurement_window"].startswith("近7日")]
+    pts = sorted(t for r in ap for t in re.findall(r"(\d{4}-\d\d-\d\dT\d\d:\d\d)", r["measurement_window"]))
+    orr, aa = load("openrouter.csv"), [r for r in load("artificial_analysis.csv") if r["retrieved_at_utc"]]
+    fb = sum("window=1440" in r["measurement_window"].split(";")[-1] for r in orr)
+    end = datetime.strptime(max(r["retrieved_at_utc"] for r in aa), "%Y-%m-%dT%H:%M:%SZ")
+    return {
+        "aiping": f"近 7 日：{pts[0].replace('T', ' ')} ~ {pts[-1].replace('T', ' ')}（北京时间）；抓取 {retrieved(ap)}",
+        "openrouter": f"滚动最近 30 分钟快照，抓取 {retrieved(orr)}" + (f"（{fb} 个端点吞吐样本不足，回退最近 24 小时）" if fb else ""),
+        "aa": f"近 5 日：{end - timedelta(days=5):%Y-%m-%d %H:%M} ~ {end:%Y-%m-%d %H:%M} UTC；抓取 {retrieved(aa)}",
+    }
 
 
 def aiping_logs():
@@ -136,7 +159,7 @@ def section_aiping():
             "其余分位数由我们从 AI Ping 公开接口返回的逐请求测试日志计算（POST /api/v1/entry_sys/maas/testing/format/throughput，time_window=week；原始日志存于 data/raw/aiping_snapshot/request_logs_v1/），非站点直接公布。算法与站点一致：sorted[floor((n−1)×p)]。只含成功（200）请求，失败请求不在日志中。",
             "吞吐的 P75/P90/P95/P99 按“慢尾”方向：P99 = 最慢 1% 请求的速度（即升序第 1 百分位），与 OpenRouter 表一致。每个服务商约 140~170 个样本，P99 实际约为第 2 慢的那一次，仅供参考。",
             "测试设定：国内北京/上海/深圳/成都发起；同模型各服务商同批次测试；无缓存。官网未公开输入输出长度，日志显示输入为几十到几百 token 的短 prompt，输出基本固定 1024 token；每服务商每 6 小时约 5 次请求。并发、量化未公开。",
-            f"时间窗：近 7 日（2026-12-01 12:00 ~ 2026-12-08 12:00 北京时间）；站点值抓取 {rows[0]['retrieved_at_utc']}，逐请求日志抓取 2026-12-08T09:47Z。",
+            f"时间窗：{windows()['aiping']}。",
         ],
         "headers": ["模型", "AI Ping 条目", "服务商",
                     "TTFT P90 站点公布 (s)", "TTFT P50 (s)", "TTFT P75 (s)", "TTFT P90 (s)", "TTFT P95 (s)", "TTFT P99 (s)", "TTFT 均值 (s)",
@@ -329,7 +352,7 @@ def write_md(sections):
         "> 由 `scripts/build_summary.py` 从 `data/raw/*.csv` 生成，请勿手改。各信源测试设定不同，**绝对值不可跨信源比较**。",
         "> “Decode TPS” 仅指不含 TTFT 的口径（AI Ping、信通院）；OpenRouter 与 AA 的吞吐含 TTFT，单独标注。",
         "",
-        md_table([(h, None) for h in OVERVIEW_HEADERS], OVERVIEW_ROWS),
+        md_table([(h, None) for h in OVERVIEW_HEADERS], overview_rows()),
         "",
     ] + [f"- {n}" for n in FORMAT_NOTES] + [""]
     fm = official_formats()
@@ -364,7 +387,7 @@ def write_xlsx(sections):
     ws.append(OVERVIEW_HEADERS)
     for c in ws[ws.max_row]:
         c.font, c.fill = bold, head_fill
-    for r in OVERVIEW_ROWS:
+    for r in overview_rows():
         ws.append(r)
         for c in ws[ws.max_row]:
             c.alignment = wrap

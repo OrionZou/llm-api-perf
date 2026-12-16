@@ -1,19 +1,29 @@
-name: Deploy web to GitHub Pages
+name: Refresh data and deploy to GitHub Pages
 
 on:
   push:
     branches: [main]
     paths: ["web/**", ".github/workflows/pages.yml"]
+  schedule:
+    - cron: "0 21 * * *" # 05:00 Asia/Shanghai (GitHub cron is UTC and may start some minutes late)
   workflow_dispatch:
+    inputs:
+      refresh:
+        description: Fetch fresh data before deploying
+        type: boolean
+        default: true
 
 permissions:
-  contents: read
+  contents: write
   pages: write
   id-token: write
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
+
+env:
+  REFRESH: ${{ github.event_name == 'schedule' || inputs.refresh == true }}
 
 jobs:
   deploy:
@@ -23,6 +33,35 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        if: env.REFRESH == 'true'
+        with:
+          python-version: "3.12"
+      # A failed source keeps its previous rows; the site is still rebuilt and the run is marked failed at the end.
+      - name: Fetch data
+        id: fetch
+        if: env.REFRESH == 'true'
+        continue-on-error: true
+        run: python scripts/fetch_all.py
+      - name: Rebuild summary and page
+        if: env.REFRESH == 'true'
+        run: |
+          pip install --quiet openpyxl
+          python scripts/build_summary.py
+          python scripts/build_web.py
+      - name: Commit refreshed data
+        if: env.REFRESH == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data docs/summary.md docs/summary.xlsx web/index.html
+          if git diff --cached --quiet; then
+            echo "no data changes"
+          else
+            git commit -m "Daily data refresh $(TZ=Asia/Shanghai date +%F)"
+            git pull --rebase
+            git push
+          fi
       - name: Stage site
         run: mkdir -p _site && cp web/index.html _site/index.html && touch _site/.nojekyll
       - uses: actions/configure-pages@v5
@@ -31,3 +70,8 @@ jobs:
           path: _site
       - id: deployment
         uses: actions/deploy-pages@v4
+      - name: Report sources that failed to refresh
+        if: steps.fetch.outcome == 'failure'
+        run: |
+          echo "::error::Some sources were not refreshed (previous data kept). See the 'Fetch data' step."
+          exit 1
